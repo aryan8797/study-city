@@ -6,16 +6,24 @@
 <title>Study City</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #87ceeb; font-family: sans-serif; }
-  #hud { position: fixed; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,0.55); padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,0.55); padding: 8px 12px; border-radius: 8px; font-size: 14px; max-width: 70vw; }
+  #msg { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,0.65); padding: 10px 18px; border-radius: 10px; font-size: 16px; display: none; }
+  #cross { position: fixed; top: 50%; left: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; background: #fff; border-radius: 50%; display: none; opacity: 0.8; }
 </style>
 </head>
 <body>
-<div id="hud">W/A/S/D या एरो की से गाड़ी चलाओ | Space = ब्रेक</div>
+<div id="hud"></div>
+<div id="msg"></div>
+<div id="cross"></div>
 <script type="importmap">
 { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
 </script>
 <script type="module">
 import * as THREE from 'three';
+
+const hud = document.getElementById('hud');
+const msg = document.getElementById('msg');
+const cross = document.getElementById('cross');
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87ceeb);
@@ -27,7 +35,6 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 
-// रोशनी
 scene.add(new THREE.HemisphereLight(0xffffff, 0x556655, 0.9));
 const sun = new THREE.DirectionalLight(0xffffff, 0.8);
 sun.position.set(60, 100, 40);
@@ -37,15 +44,12 @@ sun.shadow.camera.top = 150; sun.shadow.camera.bottom = -150;
 scene.add(sun);
 
 // ज़मीन
-const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(600, 600),
-  new THREE.MeshLambertMaterial({ color: 0x5a8f4e })
-);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.MeshLambertMaterial({ color: 0x5a8f4e }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
-// सड़कें (ग्रिड)
+// सड़कें
 const roadMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
 for (let i = -2; i <= 2; i++) {
   const r1 = new THREE.Mesh(new THREE.PlaneGeometry(600, 14), roadMat);
@@ -54,26 +58,92 @@ for (let i = -2; i <= 2; i++) {
   r2.rotation.x = -Math.PI / 2; r2.position.set(i * 80, 0.02, 0); scene.add(r2);
 }
 
-// इमारतें (हर ब्लॉक में कुछ इमारतें)
+// कोलाइडर (दीवारें, जिनसे टकराना है)
+const colliders = [];
+function addCollider(x, z, hw, hd) { colliders.push({ x, z, hw, hd }); }
+function hitsAny(x, z, rw, rd) {
+  for (const b of colliders) {
+    if (Math.abs(x - b.x) < b.hw + rw && Math.abs(z - b.z) < b.hd + rd) return true;
+  }
+  return false;
+}
+
 const colors = [0xc0392b, 0x2980b9, 0x8e44ad, 0xd35400, 0x16a085, 0xf1c40f, 0x7f8c8d];
-const buildings = [];
+
+// साधारण इमारतें (अंदर नहीं जा सकते)
 for (let bx = -2; bx < 2; bx++) {
   for (let bz = -2; bz < 2; bz++) {
     const cx = bx * 80 + 40, cz = bz * 80 + 40;
     for (let k = 0; k < 4; k++) {
+      if (k === 0) continue; // पहली जगह खास इमारत के लिए खाली
       const w = 12 + Math.random() * 10, d = 12 + Math.random() * 10, h = 8 + Math.random() * 40;
       const ox = (k % 2 ? 1 : -1) * 15, oz = (k < 2 ? 1 : -1) * 15;
-      const b = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
-        new THREE.MeshLambertMaterial({ color: colors[Math.floor(Math.random() * colors.length)] })
-      );
+      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: colors[Math.floor(Math.random() * colors.length)] }));
       b.position.set(cx + ox, h / 2, cz + oz);
       b.castShadow = true; b.receiveShadow = true;
       scene.add(b);
-      buildings.push({ x: b.position.x, z: b.position.z, hw: w / 2, hd: d / 2 });
+      addCollider(b.position.x, b.position.z, w / 2, d / 2);
     }
   }
 }
+
+// खास इमारतें (अंदर जा सकते हैं)
+const enterables = []; // {cx, cz, w, d, doorX, doorZ, name, interior}
+const names = ['ज़ूलॉजी अड्डा', 'केमिस्ट्री फैक्टरी', 'फिजिक्स टावर', 'बायोलॉजी लैब', 'लाइब्रेरी', 'एग्जाम हॉल'];
+const spots = [[-1, -1], [0, -1], [-1, 0], [0, 0], [1, 0], [1, 1]];
+
+function makeEnterable(cx, cz, name, colorHex) {
+  const w = 22, d = 22, h = 12, t = 0.6, doorW = 4, doorH = 5;
+  const wallMat = new THREE.MeshLambertMaterial({ color: colorHex });
+  const g = new THREE.Group();
+
+  function wall(wx, wz, ww, wd, hh, y) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(ww, hh, wd), wallMat);
+    m.position.set(wx, y, wz); m.castShadow = true; m.receiveShadow = true; g.add(m);
+    addCollider(cx + wx, cz + wz, ww / 2, wd / 2);
+  }
+  // पीछे, दाएं, बाएं दीवार
+  wall(0, -d / 2, w, t, h, h / 2);
+  wall(w / 2, 0, t, d, h, h / 2);
+  wall(-w / 2, 0, t, d, h, h / 2);
+  // सामने की दीवार (दरवाज़ा खुला छोड़कर), सामने = +z तरफ
+  const sideW = (w - doorW) / 2;
+  wall(-(doorW / 2 + sideW / 2), d / 2, sideW, t, h, h / 2);
+  wall((doorW / 2 + sideW / 2), d / 2, sideW, t, h, h / 2);
+  // दरवाज़े के ऊपर का हिस्सा
+  const top = new THREE.Mesh(new THREE.BoxGeometry(doorW, h - doorH, t), wallMat);
+  top.position.set(0, doorH + (h - doorH) / 2, d / 2); top.castShadow = true; g.add(top);
+  // छत
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 1, 0.6, d + 1), new THREE.MeshLambertMaterial({ color: 0x444444 }));
+  roof.position.set(0, h + 0.3, 0); roof.castShadow = true; g.add(roof);
+  // फर्श
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w - 1, d - 1), new THREE.MeshLambertMaterial({ color: 0xd9c9a3 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = 0.05; floor.receiveShadow = true; g.add(floor);
+  // अंदर की रोशनी
+  const lamp = new THREE.PointLight(0xfff2cc, 1.1, 30);
+  lamp.position.set(0, h - 2, 0); g.add(lamp);
+  // अंदर सामान: मेज़ और कुर्सियां
+  const furnMat = new THREE.MeshLambertMaterial({ color: 0x8b5a2b });
+  const table = new THREE.Mesh(new THREE.BoxGeometry(6, 1.2, 3), furnMat);
+  table.position.set(0, 0.6, -3); table.castShadow = true; g.add(table);
+  addCollider(cx, cz - 3, 3, 1.5);
+  for (let i = -1; i <= 1; i += 2) {
+    const chair = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1, 1.2), furnMat);
+    chair.position.set(i * 2, 0.5, -1); chair.castShadow = true; g.add(chair);
+  }
+  // नाम वाला बोर्ड (पीला बॉक्स दरवाज़े के ऊपर)
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(8, 1.2, 0.4), new THREE.MeshLambertMaterial({ color: 0xffd700 }));
+  sign.position.set(0, h + 1.4, d / 2); g.add(sign);
+
+  g.position.set(cx, 0, cz);
+  scene.add(g);
+  enterables.push({ cx, cz, w, d, doorX: cx, doorZ: cz + d / 2, name });
+}
+
+spots.forEach(([bx, bz], i) => {
+  const cx = bx * 80 + 40 - 15, cz = bz * 80 + 40 + 15;
+  makeEnterable(cx, cz, names[i], colors[i % colors.length]);
+});
 
 // गाड़ी
 const car = new THREE.Group();
@@ -87,28 +157,73 @@ const wheelMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
   const w = new THREE.Mesh(wheelGeo, wheelMat);
   w.rotation.z = Math.PI / 2; w.position.set(x, 0.45, z); car.add(w);
 });
-car.position.set(0, 0, 0);
+car.position.set(0, 0, 6);
 scene.add(car);
 
-// कंट्रोल
+// पैदल किरदार
+const player = new THREE.Group();
+const pBody = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.2, 0.5), new THREE.MeshLambertMaterial({ color: 0x3498db }));
+pBody.position.y = 1.2; pBody.castShadow = true; player.add(pBody);
+const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 12), new THREE.MeshLambertMaterial({ color: 0xf5cba7 }));
+pHead.position.y = 2.1; pHead.castShadow = true; player.add(pHead);
+const pLegs = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.6, 0.4), new THREE.MeshLambertMaterial({ color: 0x2c3e50 }));
+pLegs.position.y = 0.3; player.add(pLegs);
+player.visible = false;
+scene.add(player);
+
+// स्थिति
+let mode = 'car'; // 'car' या 'walk'
+let speed = 0, heading = 0;
+let look = 0; // पैदल मोड में देखने की दिशा
+let pitch = 0;
+let insideName = null;
+
 const keys = {};
-addEventListener('keydown', e => { keys[e.code] = true; });
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyE') toggleCar();
+});
 addEventListener('keyup', e => { keys[e.code] = false; });
 
-let speed = 0, heading = 0;
-const clock = new THREE.Clock();
-
-function hits(x, z) {
-  for (const b of buildings) {
-    if (Math.abs(x - b.x) < b.hw + 1.5 && Math.abs(z - b.z) < b.hd + 2.2) return true;
+// माउस से देखना (क्लिक करके लॉक)
+renderer.domElement.addEventListener('click', () => {
+  if (mode === 'walk') renderer.domElement.requestPointerLock();
+});
+addEventListener('mousemove', e => {
+  if (mode === 'walk' && document.pointerLockElement === renderer.domElement) {
+    look -= e.movementX * 0.0025;
+    pitch -= e.movementY * 0.0025;
+    pitch = Math.max(-1.0, Math.min(1.0, pitch));
   }
-  return false;
+});
+
+function showMsg(t) { if (t) { msg.textContent = t; msg.style.display = 'block'; } else msg.style.display = 'none'; }
+
+function toggleCar() {
+  if (mode === 'car') {
+    if (Math.abs(speed) > 3) { showMsg('हालांकि गाड़ी तेज़ चल रही है, पहले रुको'); setTimeout(() => showMsg(''), 1500); return; }
+    mode = 'walk';
+    look = heading;
+    pitch = 0;
+    player.position.set(car.position.x + Math.cos(heading) * 2.5, 0, car.position.z - Math.sin(heading) * 2.5);
+    player.visible = true;
+    cross.style.display = 'block';
+    speed = 0;
+  } else {
+    const dx = player.position.x - car.position.x, dz = player.position.z - car.position.z;
+    if (Math.hypot(dx, dz) < 6) {
+      mode = 'car';
+      player.visible = false;
+      cross.style.display = 'none';
+      if (document.pointerLockElement) document.exitPointerLock();
+      heading = car.rotation.y;
+    } else { showMsg('गाड़ी के थोड़ा और पास जाओ'); setTimeout(() => showMsg(''), 1500); }
+  }
 }
 
-function animate() {
-  requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+const clock = new THREE.Clock();
 
+function updateCar(dt) {
   const up = keys['KeyW'] || keys['ArrowUp'];
   const down = keys['KeyS'] || keys['ArrowDown'];
   const left = keys['KeyA'] || keys['ArrowLeft'];
@@ -125,14 +240,12 @@ function animate() {
     if (left) heading += 1.8 * dt * dir;
     if (right) heading -= 1.8 * dt * dir;
   }
-
   const nx = car.position.x + Math.sin(heading) * speed * dt;
   const nz = car.position.z + Math.cos(heading) * speed * dt;
-  if (!hits(nx, nz)) { car.position.x = nx; car.position.z = nz; }
+  if (!hitsAny(nx, nz, 1.3, 2.3)) { car.position.x = nx; car.position.z = nz; }
   else speed *= -0.3;
   car.rotation.y = heading;
 
-  // पीछे से चलता कैमरा
   const camDist = 11, camH = 5;
   const tx = car.position.x - Math.sin(heading) * camDist;
   const tz = car.position.z - Math.cos(heading) * camDist;
@@ -140,7 +253,48 @@ function animate() {
   camera.position.z += (tz - camera.position.z) * 4 * dt;
   camera.position.y = camH;
   camera.lookAt(car.position.x, 1.5, car.position.z);
+  hud.textContent = 'W/A/S/D या एरो से गाड़ी चलाओ | Space = ब्रेक | रुककर E = गाड़ी से उतरो';
+}
 
+function updateWalk(dt) {
+  const f = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+  const s = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+  if (keys['ArrowLeft']) look += 2 * dt;
+  if (keys['ArrowRight']) look -= 2 * dt;
+
+  const run = keys['ShiftLeft'] || keys['ShiftRight'] ? 11 : 6;
+  const fx = Math.sin(look), fz = Math.cos(look);
+  const rx = -Math.cos(look), rz = Math.sin(look);
+  let vx = (fx * f + rx * s) * run * dt;
+  let vz = (fz * f + rz * s) * run * dt;
+
+  if (!hitsAny(player.position.x + vx, player.position.z, 0.5, 0.5)) player.position.x += vx;
+  if (!hitsAny(player.position.x, player.position.z + vz, 0.5, 0.5)) player.position.z += vz;
+  player.rotation.y = look;
+
+  // पहली व्यक्ति कैमरा (अंदर जाने पर अच्छा लगता है)
+  camera.position.set(player.position.x, 2.0, player.position.z);
+  const lx = player.position.x + Math.sin(look) * Math.cos(pitch);
+  const lz = player.position.z + Math.cos(look) * Math.cos(pitch);
+  camera.lookAt(lx, 2.0 + Math.sin(pitch), lz);
+  player.visible = false;
+
+  // किसी इमारत के अंदर हैं या नहीं
+  let now = null;
+  for (const b of enterables) {
+    if (Math.abs(player.position.x - b.cx) < b.w / 2 - 0.5 && Math.abs(player.position.z - b.cz) < b.d / 2 - 0.5) { now = b.name; break; }
+  }
+  if (now !== insideName) {
+    insideName = now;
+    if (now) { showMsg('अंदर आने का स्वागत है: ' + now); setTimeout(() => showMsg(''), 2500); }
+  }
+  hud.textContent = 'पैदल: W/A/S/D चलो | Shift = दौड़ो | स्क्रीन पर क्लिक करकर माउस से देखो | गाड़ी के पास E = वापस बैठो' + (insideName ? ' | अभी: ' + insideName : '');
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mode === 'car') updateCar(dt); else updateWalk(dt);
   renderer.render(scene, camera);
 }
 animate();
