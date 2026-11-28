@@ -6,33 +6,69 @@
 <title>Study City</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #87ceeb; font-family: sans-serif; }
-  #hud { position: fixed; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,0.55); padding: 8px 12px; border-radius: 8px; font-size: 14px; max-width: 70vw; }
-  #msg { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,0.65); padding: 10px 18px; border-radius: 10px; font-size: 16px; display: none; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,0.55); padding: 8px 12px; border-radius: 8px; font-size: 13px; max-width: 60vw; line-height: 1.4; }
+  #stats { position: fixed; top: 10px; right: 10px; color: #fff; background: rgba(0,0,0,0.55); padding: 8px 12px; border-radius: 8px; font-size: 14px; min-width: 160px; }
+  .bar { height: 10px; background: #444; border-radius: 5px; overflow: hidden; margin: 4px 0; }
+  .bar > div { height: 100%; }
+  #hp { background: #e74c3c; }
+  #xp { background: #f1c40f; }
+  #msg { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,0.7); padding: 10px 18px; border-radius: 10px; font-size: 16px; display: none; text-align: center; }
+  #mini { position: fixed; bottom: 10px; left: 10px; width: 140px; height: 140px; border: 3px solid #fff; border-radius: 50%; background: rgba(0,0,0,0.5); }
+  #board { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(520px, 92vw); max-height: 80vh; overflow: auto; background: #fff8e1; border: 4px solid #8b5a2b; border-radius: 12px; padding: 14px; display: none; color: #222; }
+  #board h2 { margin: 0 0 8px; }
+  #board input { padding: 6px; margin: 3px; font-size: 14px; }
+  #board button { padding: 6px 10px; margin: 3px; cursor: pointer; font-size: 14px; }
+  .row { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #d7c9a0; padding: 5px 0; }
+  #dead { position: fixed; inset: 0; background: rgba(120,0,0,0.7); color: #fff; display: none; align-items: center; justify-content: center; font-size: 34px; }
 </style>
 </head>
 <body>
 <div id="hud"></div>
+<div id="stats">
+  <div>Level <b id="lvl">1</b> | $<span id="money">0</span></div>
+  <div class="bar"><div id="hp" style="width:100%"></div></div>
+  <div class="bar"><div id="xp" style="width:0%"></div></div>
+  <div>Enemies left: <b id="left">0</b> | Streak: <b id="streak">0</b></div>
+</div>
+<canvas id="mini" width="140" height="140"></canvas>
 <div id="msg"></div>
+<div id="dead">You were knocked out. Waking up at the hospital...</div>
+<div id="board">
+  <h2>Mission Board</h2>
+  <div>
+    <input id="chName" placeholder="Chapter name">
+    <input id="chCount" type="number" min="1" max="50" placeholder="Exercises" style="width:90px">
+    <button id="addBtn">Add chapter</button>
+  </div>
+  <div id="list"></div>
+  <div style="margin-top:8px"><button id="closeBtn">Close (Esc)</button></div>
+</div>
 <script type="importmap">
 { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
 </script>
 <script type="module">
 import * as THREE from 'three';
 
-const hud = document.getElementById('hud');
-const msg = document.getElementById('msg');
+const $ = id => document.getElementById(id);
+const hud = $('hud'), msg = $('msg');
 
+// ---------- Saved data ----------
+let save = { chapters: [], money: 0, xp: 0, level: 1, streak: 0, lastDay: '' };
+try { const s = JSON.parse(localStorage.getItem('studycity') || 'null'); if (s) save = Object.assign(save, s); } catch (e) {}
+function persist() { localStorage.setItem('studycity', JSON.stringify(save)); }
+
+// ---------- Scene ----------
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87ceeb);
 scene.fog = new THREE.Fog(0x87ceeb, 60, 260);
-
 const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 500);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556655, 0.9));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x556655, 0.9);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 0.8);
 sun.position.set(60, 100, 40);
 sun.castShadow = true;
@@ -40,13 +76,9 @@ sun.shadow.camera.left = -150; sun.shadow.camera.right = 150;
 sun.shadow.camera.top = 150; sun.shadow.camera.bottom = -150;
 scene.add(sun);
 
-// Ground
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.MeshLambertMaterial({ color: 0x5a8f4e }));
-ground.rotation.x = -Math.PI / 2;
-ground.receiveShadow = true;
-scene.add(ground);
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
 
-// Roads
 const roadMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
 for (let i = -2; i <= 2; i++) {
   const r1 = new THREE.Mesh(new THREE.PlaneGeometry(600, 14), roadMat);
@@ -55,37 +87,31 @@ for (let i = -2; i <= 2; i++) {
   r2.rotation.x = -Math.PI / 2; r2.position.set(i * 80, 0.02, 0); scene.add(r2);
 }
 
-// Colliders (walls you can bump into)
+// ---------- Colliders ----------
 const colliders = [];
 function addCollider(x, z, hw, hd) { colliders.push({ x, z, hw, hd }); }
 function hitsAny(x, z, rw, rd) {
-  for (const b of colliders) {
-    if (Math.abs(x - b.x) < b.hw + rw && Math.abs(z - b.z) < b.hd + rd) return true;
-  }
+  for (const b of colliders) if (Math.abs(x - b.x) < b.hw + rw && Math.abs(z - b.z) < b.hd + rd) return true;
   return false;
 }
 
 const colors = [0xc0392b, 0x2980b9, 0x8e44ad, 0xd35400, 0x16a085, 0xf1c40f, 0x7f8c8d];
+const minimapBuildings = [];
 
-// Normal buildings (solid, cannot enter)
-const enterSpots = new Set(['-1,-1', '0,-1', '-1,0', '0,0', '1,0', '1,1']);
-for (let bx = -2; bx < 2; bx++) {
-  for (let bz = -2; bz < 2; bz++) {
-    const cx = bx * 80 + 40, cz = bz * 80 + 40;
-    for (let k = 0; k < 4; k++) {
-      if (k === 0) continue;
-      const w = 12 + Math.random() * 10, d = 12 + Math.random() * 10, h = 8 + Math.random() * 40;
-      const ox = (k % 2 ? 1 : -1) * 15, oz = (k < 2 ? 1 : -1) * 15;
-      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: colors[Math.floor(Math.random() * colors.length)] }));
-      b.position.set(cx + ox, h / 2, cz + oz);
-      b.castShadow = true; b.receiveShadow = true;
-      scene.add(b);
-      addCollider(b.position.x, b.position.z, w / 2, d / 2);
-    }
+for (let bx = -2; bx < 2; bx++) for (let bz = -2; bz < 2; bz++) {
+  const cx = bx * 80 + 40, cz = bz * 80 + 40;
+  for (let k = 1; k < 4; k++) {
+    const w = 12 + Math.random() * 10, d = 12 + Math.random() * 10, h = 8 + Math.random() * 40;
+    const ox = (k % 2 ? 1 : -1) * 15, oz = (k < 2 ? 1 : -1) * 15;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: colors[Math.floor(Math.random() * colors.length)] }));
+    b.position.set(cx + ox, h / 2, cz + oz);
+    b.castShadow = true; b.receiveShadow = true; scene.add(b);
+    addCollider(b.position.x, b.position.z, w / 2, d / 2);
+    minimapBuildings.push({ x: b.position.x, z: b.position.z, w, d, c: '#667' });
   }
 }
 
-// Special buildings you can walk into
+// ---------- Enterable buildings ----------
 const enterables = [];
 const names = ['Zoology Hideout', 'Chemistry Factory', 'Physics Tower', 'Biology Lab', 'Library', 'Exam Hall'];
 const spots = [[-1, -1], [0, -1], [-1, 0], [0, 0], [1, 0], [1, 1]];
@@ -94,7 +120,6 @@ function makeEnterable(cx, cz, name, colorHex) {
   const w = 22, d = 22, h = 12, t = 0.6, doorW = 4, doorH = 5;
   const wallMat = new THREE.MeshLambertMaterial({ color: colorHex });
   const g = new THREE.Group();
-
   function wall(wx, wz, ww, wd, hh, y) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(ww, hh, wd), wallMat);
     m.position.set(wx, y, wz); m.castShadow = true; m.receiveShadow = true; g.add(m);
@@ -107,215 +132,358 @@ function makeEnterable(cx, cz, name, colorHex) {
   wall(-(doorW / 2 + sideW / 2), d / 2, sideW, t, h, h / 2);
   wall((doorW / 2 + sideW / 2), d / 2, sideW, t, h, h / 2);
   const top = new THREE.Mesh(new THREE.BoxGeometry(doorW, h - doorH, t), wallMat);
-  top.position.set(0, doorH + (h - doorH) / 2, d / 2); top.castShadow = true; g.add(top);
+  top.position.set(0, doorH + (h - doorH) / 2, d / 2); g.add(top);
   const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 1, 0.6, d + 1), new THREE.MeshLambertMaterial({ color: 0x444444 }));
-  roof.position.set(0, h + 0.3, 0); roof.castShadow = true; g.add(roof);
+  roof.position.set(0, h + 0.3, 0); g.add(roof);
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(w - 1, d - 1), new THREE.MeshLambertMaterial({ color: 0xd9c9a3 }));
   floor.rotation.x = -Math.PI / 2; floor.position.y = 0.05; floor.receiveShadow = true; g.add(floor);
   const lamp = new THREE.PointLight(0xfff2cc, 1.1, 30);
   lamp.position.set(0, h - 2, 0); g.add(lamp);
+  // mission table
   const furnMat = new THREE.MeshLambertMaterial({ color: 0x8b5a2b });
   const table = new THREE.Mesh(new THREE.BoxGeometry(6, 1.2, 3), furnMat);
-  table.position.set(0, 0.6, -3); table.castShadow = true; g.add(table);
-  addCollider(cx, cz - 3, 3, 1.5);
-  for (let i = -1; i <= 1; i += 2) {
-    const chair = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1, 1.2), furnMat);
-    chair.position.set(i * 2, 0.5, -1); chair.castShadow = true; g.add(chair);
-  }
+  table.position.set(0, 0.6, -6); table.castShadow = true; g.add(table);
+  addCollider(cx, cz - 6, 3, 1.5);
+  const board = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 0.2), new THREE.MeshLambertMaterial({ color: 0xfff1b8 }));
+  board.position.set(0, 3, -d / 2 + 0.5); g.add(board);
   const sign = new THREE.Mesh(new THREE.BoxGeometry(8, 1.2, 0.4), new THREE.MeshLambertMaterial({ color: 0xffd700 }));
   sign.position.set(0, h + 1.4, d / 2); g.add(sign);
-
   g.position.set(cx, 0, cz);
   scene.add(g);
-  enterables.push({ cx, cz, w, d, name });
+  enterables.push({ cx, cz, w, d, name, tableX: cx, tableZ: cz - 6 });
+  minimapBuildings.push({ x: cx, z: cz, w, d, c: '#ffd700' });
+}
+spots.forEach(([bx, bz], i) => makeEnterable(bx * 80 + 40 - 15, bz * 80 + 40 + 15, names[i], colors[i % colors.length]));
+
+// ---------- Car ----------
+const car = new THREE.Group();
+const cBody = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 4.4), new THREE.MeshLambertMaterial({ color: 0xe74c3c }));
+cBody.position.y = 0.8; cBody.castShadow = true; car.add(cBody);
+const cCabin = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 2), new THREE.MeshLambertMaterial({ color: 0x2c3e50 }));
+cCabin.position.set(0, 1.5, -0.2); car.add(cCabin);
+const wGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.4, 16), wMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
+[[-1.1, 1.4], [1.1, 1.4], [-1.1, -1.4], [1.1, -1.4]].forEach(([x, z]) => {
+  const w = new THREE.Mesh(wGeo, wMat); w.rotation.z = Math.PI / 2; w.position.set(x, 0.45, z); car.add(w);
+});
+car.position.set(0, 0, 6); scene.add(car);
+
+// ---------- Humanoid builder (used for player and enemies) ----------
+function makeHuman(shirt, pants, skin) {
+  const g = new THREE.Group();
+  const sk = new THREE.MeshLambertMaterial({ color: skin });
+  const sh = new THREE.MeshLambertMaterial({ color: shirt });
+  const pa = new THREE.MeshLambertMaterial({ color: pants });
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.5), sh);
+  torso.position.y = 1.55; torso.castShadow = true; g.add(torso);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 12), sk);
+  head.position.y = 2.35; head.castShadow = true; g.add(head);
+  function limb(w, h, mat, x, y) {
+    const pivot = new THREE.Group(); pivot.position.set(x, y, 0);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), mat);
+    m.position.y = -h / 2; m.castShadow = true; pivot.add(m); g.add(pivot); return pivot;
+  }
+  g.armL = limb(0.28, 1.0, sh, -0.6, 2.05);
+  g.armR = limb(0.28, 1.0, sh, 0.6, 2.05);
+  g.legL = limb(0.34, 1.0, pa, -0.22, 1.0);
+  g.legR = limb(0.34, 1.0, pa, 0.22, 1.0);
+  // hands
+  [g.armL, g.armR].forEach(a => { const hnd = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), sk); hnd.position.y = -1.05; a.add(hnd); });
+  g.phase = 0;
+  return g;
 }
 
-spots.forEach(([bx, bz], i) => {
-  const cx = bx * 80 + 40 - 15, cz = bz * 80 + 40 + 15;
-  makeEnterable(cx, cz, names[i], colors[i % colors.length]);
-});
+const player = makeHuman(0x3498db, 0x2c3e50, 0xf5cba7);
+player.visible = false; scene.add(player);
 
-// Car
-const car = new THREE.Group();
-const body = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 4.4), new THREE.MeshLambertMaterial({ color: 0xe74c3c }));
-body.position.y = 0.8; body.castShadow = true; car.add(body);
-const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 2), new THREE.MeshLambertMaterial({ color: 0x2c3e50 }));
-cabin.position.set(0, 1.5, -0.2); cabin.castShadow = true; car.add(cabin);
-const wheelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.4, 16);
-const wheelMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
-[[-1.1, 1.4], [1.1, 1.4], [-1.1, -1.4], [1.1, -1.4]].forEach(([x, z]) => {
-  const w = new THREE.Mesh(wheelGeo, wheelMat);
-  w.rotation.z = Math.PI / 2; w.position.set(x, 0.45, z); car.add(w);
-});
-car.position.set(0, 0, 6);
-scene.add(car);
-
-// Walking character (visible, third person)
-const player = new THREE.Group();
-const pBody = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.2, 0.5), new THREE.MeshLambertMaterial({ color: 0x3498db }));
-pBody.position.y = 1.2; pBody.castShadow = true; player.add(pBody);
-const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 12), new THREE.MeshLambertMaterial({ color: 0xf5cba7 }));
-pHead.position.y = 2.1; pHead.castShadow = true; player.add(pHead);
-const legMat = new THREE.MeshLambertMaterial({ color: 0x2c3e50 });
-const legL = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.7, 0.35), legMat);
-const legR = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.7, 0.35), legMat);
-legL.position.set(-0.2, 0.35, 0); legR.position.set(0.2, 0.35, 0);
-player.add(legL); player.add(legR);
-player.visible = false;
-scene.add(player);
-
-// State
-let mode = 'car';
-let speed = 0, heading = 0;
-let look = 0;       // camera direction around the character
-let pitch = 0.25;   // camera height angle
-let walkPhase = 0;
-let insideName = null;
-
+// ---------- State ----------
+let mode = 'car', speed = 0, heading = 0, look = 0, pitch = 0.25;
+let vy = 0, onGround = true, punchT = 0, hp = 100, insideName = null, boardOpen = false;
+let dead = false;
 const keys = {};
+
+function showMsg(t, ms) {
+  msg.textContent = t; msg.style.display = 'block';
+  clearTimeout(showMsg.t); if (ms) showMsg.t = setTimeout(() => msg.style.display = 'none', ms);
+}
+
+// ---------- Enemies ----------
+const enemies = [];
+function enemyTotal() { return save.chapters.reduce((a, c) => a + (c.total - c.done), 0); }
+function spawnEnemy() {
+  const e = makeHuman(0x8e1b1b, 0x222222, 0xd7a77f);
+  const ang = Math.random() * Math.PI * 2, r = 25 + Math.random() * 40;
+  const base = mode === 'car' ? car.position : player.position;
+  e.position.set(base.x + Math.cos(ang) * r, 0, base.z + Math.sin(ang) * r);
+  e.position.x = Math.max(-140, Math.min(140, e.position.x));
+  e.position.z = Math.max(-140, Math.min(140, e.position.z));
+  e.hp = 30; e.cool = 0;
+  scene.add(e); enemies.push(e);
+}
+function syncEnemies() {
+  const want = Math.min(enemyTotal(), 12);
+  while (enemies.length < want) spawnEnemy();
+  while (enemies.length > want) { const e = enemies.pop(); scene.remove(e); }
+  $('left').textContent = enemyTotal();
+}
+function killEnemy(e) {
+  scene.remove(e); const i = enemies.indexOf(e); if (i >= 0) enemies.splice(i, 1);
+  gain(10, 5); syncEnemies();
+}
+
+// ---------- Rewards ----------
+function gain(xp, money) {
+  save.xp += xp; save.money += money;
+  const need = save.level * 50;
+  if (save.xp >= need) { save.xp -= need; save.level++; hp = 100; showMsg('LEVEL UP! You are now level ' + save.level, 2500); }
+  persist(); updateStats();
+}
+function updateStats() {
+  $('lvl').textContent = save.level; $('money').textContent = save.money;
+  $('hp').style.width = Math.max(0, hp) + '%';
+  $('xp').style.width = Math.min(100, (save.xp / (save.level * 50)) * 100) + '%';
+  $('streak').textContent = save.streak; $('left').textContent = enemyTotal();
+}
+
+// ---------- Mission board ----------
+function renderBoard() {
+  const list = $('list'); list.innerHTML = '';
+  if (!save.chapters.length) list.innerHTML = '<p>No chapters yet. Add one above.</p>';
+  save.chapters.forEach((c, i) => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = '<span><b>' + c.name.replace(/</g, '&lt;') + '</b> - ' + c.done + ' / ' + c.total + ' done</span>';
+    const wrap = document.createElement('span');
+    const done = document.createElement('button'); done.textContent = 'Done 1 exercise';
+    done.onclick = () => {
+      if (c.done < c.total) {
+        c.done++;
+        const today = new Date().toDateString();
+        if (save.lastDay !== today) { save.streak = (save.lastDay === new Date(Date.now() - 864e5).toDateString()) ? save.streak + 1 : 1; save.lastDay = today; }
+        gain(15, 20);
+        if (enemies.length) killEnemy(enemies[0]);
+        if (c.done === c.total) { gain(100, 200); showMsg('Chapter cleared: ' + c.name + '! Boss defeated!', 3000); }
+        persist(); syncEnemies(); renderBoard(); updateStats();
+      }
+    };
+    const del = document.createElement('button'); del.textContent = 'X';
+    del.onclick = () => { save.chapters.splice(i, 1); persist(); syncEnemies(); renderBoard(); updateStats(); };
+    wrap.appendChild(done); wrap.appendChild(del); row.appendChild(wrap); list.appendChild(row);
+  });
+}
+function openBoard() { boardOpen = true; $('board').style.display = 'block'; renderBoard(); }
+function closeBoard() { boardOpen = false; $('board').style.display = 'none'; }
+$('closeBtn').onclick = closeBoard;
+$('addBtn').onclick = () => {
+  const n = $('chName').value.trim(), c = parseInt($('chCount').value, 10);
+  if (!n || !c || c < 1) { showMsg('Type a chapter name and a number of exercises', 2000); return; }
+  save.chapters.push({ name: n, total: c, done: 0 });
+  $('chName').value = ''; $('chCount').value = '';
+  persist(); syncEnemies(); renderBoard(); updateStats();
+};
+
+// ---------- Input ----------
 addEventListener('keydown', e => {
+  if (boardOpen) { if (e.code === 'Escape') closeBoard(); return; }
   keys[e.code] = true;
   if (e.code === 'KeyE') toggleCar();
+  if (e.code === 'KeyJ') punch();
+  if (e.code === 'KeyF' || e.code === 'KeyM') tryBoard();
+  if (e.code === 'Space') e.preventDefault();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
-
-// Mouse drag to turn the camera while walking
 let dragging = false;
-renderer.domElement.addEventListener('mousedown', () => { dragging = true; });
+renderer.domElement.addEventListener('mousedown', () => { dragging = true; if (mode === 'walk') punch(); });
 addEventListener('mouseup', () => { dragging = false; });
 addEventListener('mousemove', e => {
-  if (mode === 'walk' && dragging) {
+  if (mode === 'walk' && dragging && !boardOpen) {
     look -= e.movementX * 0.005;
-    pitch += e.movementY * 0.004;
-    pitch = Math.max(0.05, Math.min(1.1, pitch));
+    pitch = Math.max(0.05, Math.min(1.1, pitch + e.movementY * 0.004));
   }
 });
 
-function showMsg(t, ms) {
-  if (t) { msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(() => { if (msg.textContent === t) msg.style.display = 'none'; }, ms); }
-  else msg.style.display = 'none';
+function tryBoard() {
+  if (mode !== 'walk') return;
+  for (const b of enterables) {
+    if (Math.hypot(player.position.x - b.tableX, player.position.z - b.tableZ) < 6) { openBoard(); return; }
+  }
+  showMsg('Go near the table inside a building and press F', 2000);
 }
 
 function toggleCar() {
   if (mode === 'car') {
     if (Math.abs(speed) > 3) { showMsg('The car is moving too fast, stop first', 1500); return; }
-    mode = 'walk';
-    look = heading;
-    pitch = 0.25;
+    mode = 'walk'; look = heading; pitch = 0.25;
     player.position.set(car.position.x + Math.cos(heading) * 2.5, 0, car.position.z - Math.sin(heading) * 2.5);
-    player.rotation.y = heading;
-    player.visible = true;
-    speed = 0;
+    player.rotation.y = heading; player.visible = true; speed = 0;
   } else {
-    const dx = player.position.x - car.position.x, dz = player.position.z - car.position.z;
-    if (Math.hypot(dx, dz) < 6) {
-      mode = 'car';
-      player.visible = false;
-      heading = car.rotation.y;
+    if (Math.hypot(player.position.x - car.position.x, player.position.z - car.position.z) < 6) {
+      mode = 'car'; player.visible = false; heading = car.rotation.y;
     } else showMsg('Get closer to the car', 1500);
   }
 }
 
-const clock = new THREE.Clock();
-
-function updateCar(dt) {
-  const up = keys['KeyW'] || keys['ArrowUp'];
-  const down = keys['KeyS'] || keys['ArrowDown'];
-  const left = keys['KeyA'] || keys['ArrowLeft'];
-  const right = keys['KeyD'] || keys['ArrowRight'];
-
-  if (up) speed += 30 * dt;
-  else if (down) speed -= 24 * dt;
-  else speed *= (1 - 1.5 * dt);
-  if (keys['Space']) speed *= (1 - 4 * dt);
-  speed = Math.max(-12, Math.min(40, speed));
-
-  if (Math.abs(speed) > 0.5) {
-    const dir = speed > 0 ? 1 : -1;
-    if (left) heading += 1.8 * dt * dir;
-    if (right) heading -= 1.8 * dt * dir;
+function punch() {
+  if (mode !== 'walk' || punchT > 0 || dead) return;
+  punchT = 0.35;
+  for (const e of enemies.slice()) {
+    const dx = e.position.x - player.position.x, dz = e.position.z - player.position.z;
+    const dist = Math.hypot(dx, dz);
+    const fx = Math.sin(player.rotation.y), fz = Math.cos(player.rotation.y);
+    if (dist < 3 && (dx * fx + dz * fz) / (dist || 1) > 0.3) {
+      e.hp -= 15; e.position.x += fx * 1.2; e.position.z += fz * 1.2;
+      if (e.hp <= 0) killEnemy(e);
+    }
   }
-  const nx = car.position.x + Math.sin(heading) * speed * dt;
-  const nz = car.position.z + Math.cos(heading) * speed * dt;
-  if (!hitsAny(nx, nz, 1.3, 2.3)) { car.position.x = nx; car.position.z = nz; }
-  else speed *= -0.3;
-  car.rotation.y = heading;
-
-  const camDist = 11, camH = 5;
-  const tx = car.position.x - Math.sin(heading) * camDist;
-  const tz = car.position.z - Math.cos(heading) * camDist;
-  camera.position.x += (tx - camera.position.x) * 4 * dt;
-  camera.position.z += (tz - camera.position.z) * 4 * dt;
-  camera.position.y = camH;
-  camera.lookAt(car.position.x, 1.5, car.position.z);
-  hud.textContent = 'W/A/S/D or arrows = drive | Space = brake | Stop and press E = get out of the car';
 }
 
+// ---------- Update: car ----------
+const clock = new THREE.Clock();
+function updateCar(dt) {
+  const up = keys['KeyW'] || keys['ArrowUp'], down = keys['KeyS'] || keys['ArrowDown'];
+  const left = keys['KeyA'] || keys['ArrowLeft'], right = keys['KeyD'] || keys['ArrowRight'];
+  if (up) speed += 30 * dt; else if (down) speed -= 24 * dt; else speed *= (1 - 1.5 * dt);
+  if (keys['Space']) speed *= (1 - 4 * dt);
+  speed = Math.max(-12, Math.min(40, speed));
+  if (Math.abs(speed) > 0.5) {
+    const dir = speed > 0 ? 1 : -1;
+    if (left) heading += 1.8 * dt * dir; if (right) heading -= 1.8 * dt * dir;
+  }
+  const nx = car.position.x + Math.sin(heading) * speed * dt, nz = car.position.z + Math.cos(heading) * speed * dt;
+  if (!hitsAny(nx, nz, 1.3, 2.3)) { car.position.x = nx; car.position.z = nz; } else speed *= -0.3;
+  car.rotation.y = heading;
+  const tx = car.position.x - Math.sin(heading) * 11, tz = car.position.z - Math.cos(heading) * 11;
+  camera.position.x += (tx - camera.position.x) * 4 * dt;
+  camera.position.z += (tz - camera.position.z) * 4 * dt;
+  camera.position.y = 5; camera.lookAt(car.position.x, 1.5, car.position.z);
+  hud.innerHTML = 'Car: W/A/S/D drive | Space brake | Stop + E = get out';
+}
+
+// ---------- Update: walking ----------
+function animateHuman(h, moving, speedFactor, dt) {
+  if (moving) {
+    h.phase += dt * speedFactor * 1.6;
+    h.legL.rotation.x = Math.sin(h.phase) * 0.8; h.legR.rotation.x = -Math.sin(h.phase) * 0.8;
+    h.armL.rotation.x = -Math.sin(h.phase) * 0.8; h.armR.rotation.x = Math.sin(h.phase) * 0.8;
+  } else {
+    h.legL.rotation.x *= 0.8; h.legR.rotation.x *= 0.8; h.armL.rotation.x *= 0.8; h.armR.rotation.x *= 0.8;
+  }
+}
 function updateWalk(dt) {
   const f = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
   const s = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
-  if (keys['ArrowLeft']) look += 2 * dt;
-  if (keys['ArrowRight']) look -= 2 * dt;
-
-  const run = (keys['ShiftLeft'] || keys['ShiftRight']) ? 11 : 6;
-  // movement is relative to where the camera is looking
-  const fx = Math.sin(look), fz = Math.cos(look);
-  const rx = -Math.cos(look), rz = Math.sin(look);
-  let mx = fx * f + rx * s;
-  let mz = fz * f + rz * s;
-  const moving = (f !== 0 || s !== 0);
+  if (keys['ArrowLeft']) look += 2 * dt; if (keys['ArrowRight']) look -= 2 * dt;
+  const sprint = keys['ShiftLeft'] || keys['ShiftRight'];
+  const run = sprint ? 12 : 6;
+  let mx = Math.sin(look) * f - Math.cos(look) * s, mz = Math.cos(look) * f + Math.sin(look) * s;
+  const moving = f !== 0 || s !== 0;
   if (moving) {
-    const len = Math.hypot(mx, mz);
-    mx /= len; mz /= len;
+    const len = Math.hypot(mx, mz); mx /= len; mz /= len;
     const vx = mx * run * dt, vz = mz * run * dt;
     if (!hitsAny(player.position.x + vx, player.position.z, 0.5, 0.5)) player.position.x += vx;
     if (!hitsAny(player.position.x, player.position.z + vz, 0.5, 0.5)) player.position.z += vz;
-    // turn the character smoothly toward the movement direction
     const target = Math.atan2(mx, mz);
     let diff = target - player.rotation.y;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
+    while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
     player.rotation.y += diff * Math.min(1, 12 * dt);
-    walkPhase += dt * run * 1.6;
-    legL.rotation.x = Math.sin(walkPhase) * 0.7;
-    legR.rotation.x = -Math.sin(walkPhase) * 0.7;
-  } else {
-    legL.rotation.x = 0; legR.rotation.x = 0;
   }
+  // jump
+  if (keys['Space'] && onGround) { vy = 9; onGround = false; }
+  vy -= 24 * dt; player.position.y += vy * dt;
+  if (player.position.y <= 0) { player.position.y = 0; vy = 0; onGround = true; }
+  animateHuman(player, moving && onGround, run, dt);
+  if (!onGround) { player.armL.rotation.x = -2.2; player.armR.rotation.x = -2.2; }
+  // punch animation
+  if (punchT > 0) { punchT -= dt; player.armR.rotation.x = -1.6 * Math.sin((1 - punchT / 0.35) * Math.PI); }
 
-  // Third person camera behind the character
   const dist = 7;
-  const cx = player.position.x - Math.sin(look) * dist * Math.cos(pitch);
-  const cz = player.position.z - Math.cos(look) * dist * Math.cos(pitch);
-  const cy = 1.8 + Math.sin(pitch) * dist;
-  camera.position.x += (cx - camera.position.x) * Math.min(1, 10 * dt);
-  camera.position.z += (cz - camera.position.z) * Math.min(1, 10 * dt);
-  camera.position.y += (cy - camera.position.y) * Math.min(1, 10 * dt);
-  camera.lookAt(player.position.x, 1.6, player.position.z);
+  const tx = player.position.x - Math.sin(look) * dist * Math.cos(pitch);
+  const tz = player.position.z - Math.cos(look) * dist * Math.cos(pitch);
+  const ty = 1.8 + Math.sin(pitch) * dist + player.position.y * 0.5;
+  const k = Math.min(1, 10 * dt);
+  camera.position.x += (tx - camera.position.x) * k; camera.position.z += (tz - camera.position.z) * k; camera.position.y += (ty - camera.position.y) * k;
+  camera.lookAt(player.position.x, 1.8 + player.position.y * 0.5, player.position.z);
 
   let now = null;
-  for (const b of enterables) {
-    if (Math.abs(player.position.x - b.cx) < b.w / 2 - 0.5 && Math.abs(player.position.z - b.cz) < b.d / 2 - 0.5) { now = b.name; break; }
+  for (const b of enterables) if (Math.abs(player.position.x - b.cx) < b.w / 2 - 0.5 && Math.abs(player.position.z - b.cz) < b.d / 2 - 0.5) { now = b.name; break; }
+  if (now !== insideName) { insideName = now; if (now) showMsg('Welcome to the ' + now + '. Go to the table and press F for missions.', 3000); }
+  hud.innerHTML = 'Walk: W/A/S/D | Shift run | Space jump | J or click punch | Mouse drag / arrows camera<br>F near a table = mission board | E near car = drive' + (insideName ? '<br>Inside: ' + insideName : '');
+}
+
+// ---------- Update: enemies ----------
+function updateEnemies(dt) {
+  const target = mode === 'car' ? car.position : player.position;
+  for (const e of enemies) {
+    const dx = target.x - e.position.x, dz = target.z - e.position.z;
+    const d = Math.hypot(dx, dz);
+    let moving = false;
+    if (d < 60 && d > 1.6) {
+      const sp = 3.5 * dt, nx = e.position.x + dx / d * sp, nz = e.position.z + dz / d * sp;
+      if (!hitsAny(nx, e.position.z, 0.5, 0.5)) e.position.x = nx;
+      if (!hitsAny(e.position.x, nz, 0.5, 0.5)) e.position.z = nz;
+      e.rotation.y = Math.atan2(dx, dz); moving = true;
+    }
+    animateHuman(e, moving, 3.5, dt);
+    e.cool -= dt;
+    if (d < 2 && e.cool <= 0 && !dead) {
+      e.cool = 1.0; hp -= 8; e.armR.rotation.x = -1.5; updateStats();
+      if (hp <= 0) die();
+    }
+    if (mode === 'car' && d < 2.8 && Math.abs(speed) > 10) { e.hp = 0; killEnemy(e); break; }
   }
-  if (now !== insideName) {
-    insideName = now;
-    if (now) showMsg('Welcome to the ' + now, 2500);
+}
+function die() {
+  dead = true; $('dead').style.display = 'flex';
+  save.money = Math.max(0, save.money - 20); persist();
+  setTimeout(() => {
+    hp = 100; dead = false; $('dead').style.display = 'none';
+    player.position.set(0, 0, 20); car.position.set(0, 0, 6); speed = 0;
+    updateStats();
+  }, 2500);
+}
+
+// ---------- Day and night ----------
+let tod = 0.25;
+function updateSky(dt) {
+  tod = (tod + dt / 240) % 1;
+  const a = tod * Math.PI * 2;
+  const day = Math.max(0, Math.sin(a - Math.PI / 2) * 0.5 + 0.5);
+  const col = new THREE.Color().lerpColors(new THREE.Color(0x0b1030), new THREE.Color(0x87ceeb), day);
+  scene.background = col; scene.fog.color = col;
+  hemi.intensity = 0.25 + day * 0.7; sun.intensity = 0.1 + day * 0.7;
+  sun.position.set(Math.cos(a) * 100, 40 + Math.sin(a) * 80, 40);
+}
+
+// ---------- Minimap ----------
+const mm = $('mini').getContext('2d');
+function drawMini() {
+  const c = mode === 'car' ? car.position : player.position;
+  const S = 0.45;
+  mm.clearRect(0, 0, 140, 140);
+  mm.save(); mm.beginPath(); mm.arc(70, 70, 68, 0, Math.PI * 2); mm.clip();
+  mm.fillStyle = '#2f5d2f'; mm.fillRect(0, 0, 140, 140);
+  mm.fillStyle = '#333';
+  for (let i = -2; i <= 2; i++) {
+    mm.fillRect(0, 70 + (i * 80 - c.z) * S - 3, 140, 6);
+    mm.fillRect(70 + (i * 80 - c.x) * S - 3, 0, 6, 140);
   }
-  hud.textContent = 'Walking: W/A/S/D = move | Shift = run | Arrow left/right or mouse drag = turn camera | Near the car press E = get back in' + (insideName ? ' | Inside: ' + insideName : '');
+  minimapBuildings.forEach(b => { mm.fillStyle = b.c; mm.fillRect(70 + (b.x - c.x) * S - b.w * S / 2, 70 + (b.z - c.z) * S - b.d * S / 2, b.w * S, b.d * S); });
+  mm.fillStyle = '#f33';
+  enemies.forEach(e => { mm.fillRect(70 + (e.position.x - c.x) * S - 2, 70 + (e.position.z - c.z) * S - 2, 4, 4); });
+  mm.restore();
+  mm.fillStyle = '#0af'; mm.beginPath(); mm.arc(70, 70, 4, 0, Math.PI * 2); mm.fill();
 }
 
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (mode === 'car') updateCar(dt); else updateWalk(dt);
+  if (!boardOpen && !dead) { if (mode === 'car') updateCar(dt); else updateWalk(dt); }
+  updateEnemies(dt); updateSky(dt); drawMini();
+  if (hp < 100 && !dead) { hp = Math.min(100, hp + dt * 1.5); $('hp').style.width = hp + '%'; }
   renderer.render(scene, camera);
 }
-animate();
+updateStats(); syncEnemies(); animate();
 
 addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
 });
 </script>
 </body>
