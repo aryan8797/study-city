@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Castle Quest 2D</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; font-family: monospace; color: #fff; }
+  canvas { display: block; image-rendering: pixelated; }
+  #top { position: fixed; top: 6px; left: 6px; right: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .pill { background: rgba(0,0,0,0.65); padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+  button { font-family: monospace; padding: 6px 10px; cursor: pointer; font-size: 13px; background: #333; color: #fff; border: 1px solid #888; border-radius: 4px; }
+  button:hover { background: #555; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(430px, 100vw); background: #1c1c24; border-left: 3px solid #888; padding: 10px; overflow: auto; display: none; box-sizing: border-box; }
+  #panel input { font-family: monospace; padding: 5px; margin: 2px 0; width: 100%; box-sizing: border-box; background: #fff; color: #000; }
+  .card { border: 1px solid #666; border-radius: 6px; padding: 8px; margin: 8px 0; background: #26262f; }
+  .gen { margin-left: 8px; padding: 4px 0; border-top: 1px dashed #555; }
+  .sol { margin-left: 22px; display: flex; justify-content: space-between; align-items: center; padding: 2px 0; font-size: 13px; }
+  .done { color: #6f6; text-decoration: line-through; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.8); padding: 10px 16px; border-radius: 8px; display: none; text-align: center; max-width: 90vw; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top">
+  <div class="pill">Level <b id="lvl">1</b></div>
+  <div class="pill">HP <b id="hp">100</b></div>
+  <div class="pill">Coins <b id="coins">0</b></div>
+  <div class="pill">Castles won <b id="won">0</b></div>
+  <div class="pill" id="unl"></div>
+  <button id="openPanel">Chapters</button>
+</div>
+<div id="panel">
+  <h3 style="margin:0 0 6px">Chapters (castles)</h3>
+  <div class="card">
+    <b>New castle</b>
+    <input id="nName" placeholder="Castle / chapter name (e.g. Noor Mahal)">
+    <input id="nKing" placeholder="King name (e.g. Kingdom Animalia)">
+    <input id="nHome" placeholder="Homework / exercise note (optional)">
+    <button id="addCastle">Add castle</button>
+  </div>
+  <div id="castles"></div>
+  <button id="closePanel">Close</button>
+</div>
+<div id="toast"></div>
+<script>
+(function () {
+  const cv = document.getElementById('c'), g = cv.getContext('2d');
+  function fit() { cv.width = innerWidth; cv.height = innerHeight; g.imageSmoothingEnabled = false; }
+  fit(); addEventListener('resize', fit);
+  const $ = id => document.getElementById(id);
+
+  // ---------- save ----------
+  let S = { castles: [], coins: 0, level: 1, xp: 0, won: 0, hp: 100 };
+  try { const s = JSON.parse(localStorage.getItem('castlequest') || 'null'); if (s) S = Object.assign(S, s); } catch (e) {}
+  function save() { localStorage.setItem('castlequest', JSON.stringify(S)); }
+
+  // ---------- unlock system (Evoland style) ----------
+  // number of castles won decides what is unlocked
+  function feat() {
+    const w = S.won;
+    return { color: w >= 1, anim: w >= 2, torch: w >= 3, run: w >= 4, sound: w >= 5, jump: w >= 6 };
+  }
+  function unlockText() {
+    const f = feat(), t = [];
+    t.push(f.color ? 'color' : 'no color'); t.push(f.anim ? 'walk anim' : 'no anim');
+    t.push(f.torch ? 'torch' : 'no torch'); t.push(f.run ? 'run' : 'no run');
+    t.push(f.sound ? 'sound' : 'silent'); t.push(f.jump ? 'jump' : 'no jump');
+    return t.join(' | ');
+  }
+
+  // ---------- audio ----------
+  let ac = null;
+  function beep(freq, dur, type) {
+    if (!feat().sound) return;
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      const o = ac.createOscillator(), gn = ac.createGain();
+      o.type = type || 'square'; o.frequency.value = freq; gn.gain.value = 0.05;
+      o.connect(gn); gn.connect(ac.destination); o.start(); o.stop(ac.currentTime + dur);
+    } catch (e) {}
+  }
+  function toast(t, ms) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', ms || 2500); }
+
+  // ---------- world ----------
+  // Each castle sits at a spot in a big world. Soldiers are around the castle.
+  const WORLD = { w: 3000, h: 2000 };
+  const P = { x: 200, y: 200, vx: 0, vy: 0, z: 0, vz: 0, dir: 1, step: 0, hit: 0 };
+  const keys = {};
+  let panelOpen = false;
+
+  function castleSpot(i) {
+    const cols = 3;
+    return { x: 500 + (i % cols) * 800, y: 400 + Math.floor(i / cols) * 700 };
+  }
+  let enemies = [];
+  function build() {
+    // make one enemy for each unfinished sub topic, general for each unfinished main topic, king when the rest is done
+    enemies = [];
+    S.castles.forEach((c, ci) => {
+      const sp = castleSpot(ci);
+      c.generals.forEach((gn, gi) => {
+        gn.subs.forEach((sb, si) => {
+          if (!sb.done) {
+            const a = (gi * 5 + si) * 0.9;
+            enemies.push({ ci, gi, si, kind: 'soldier', x: sp.x + Math.cos(a) * (140 + gi * 25), y: sp.y + Math.sin(a) * (140 + gi * 25), hp: 2, cd: 0, label: sb.name });
+          }
+        });
+        const allSubs = gn.subs.every(s => s.done);
+        if (allSubs && !gn.done) {
+          enemies.push({ ci, gi, si: -1, kind: 'general', x: sp.x + (gi - c.generals.length / 2) * 70, y: sp.y + 70, hp: 5, cd: 0, label: gn.name });
+        }
+      });
+      const allGen = c.generals.length && c.generals.every(gn => gn.done);
+      if (allGen && !c.won) enemies.push({ ci, gi: -1, si: -1, kind: 'king', x: sp.x, y: sp.y - 40, hp: 12, cd: 0, label: c.king });
+    });
+  }
+
+  function checkProgress() {
+    S.castles.forEach(c => {
+      c.generals.forEach(gn => { if (gn.subs.length && gn.subs.every(s => s.done) && gn.done === undefined) gn.done = false; });
+    });
+  }
+
+  // ---------- reward ----------
+  function addCoins(n, xp) {
+    S.coins += n; S.xp += xp;
+    const need = S.level * 40;
+    if (S.xp >= need) { S.xp -= need; S.level++; S.hp = 100; toast('LEVEL UP! Level ' + S.level); beep(880, 0.3); }
+    save(); hud();
+  }
+  function defeat(e, fromPanel) {
+    const c = S.castles[e.ci];
+    if (e.kind === 'soldier') { c.generals[e.gi].subs[e.si].done = true; addCoins(5, 5); beep(300, 0.08); }
+    if (e.kind === 'general') { c.generals[e.gi].done = true; addCoins(30, 20); toast('General defeated: ' + e.label); beep(500, 0.2); }
+    if (e.kind === 'king') {
+      c.won = true; S.won++; addCoins(150, 80);
+      const f = feat();
+      const names = ['Colors unlocked!', 'Walking animation unlocked!', 'Torch unlocked!', 'Running unlocked (Shift)!', 'Sound unlocked!', 'Jumping unlocked (Space)!'];
+      toast('CASTLE WON: ' + c.name + '. ' + (names[S.won - 1] || 'Story continues...'), 4000); beep(700, 0.5, 'triangle');
+    }
+    // a general only appears once all subs are done
+    save(); build(); renderPanel(); hud();
+  }
+
+  // ---------- panel ----------
+  function esc(s) { return String(s).replace(/</g, '&lt;'); }
+  function renderPanel() {
+    const box = $('castles'); box.innerHTML = '';
+    if (!S.castles.length) box.innerHTML = '<p>No castles yet. Add one above.</p>';
+    S.castles.forEach((c, ci) => {
+      const d = document.createElement('div'); d.className = 'card';
+      const total = c.generals.reduce((a, gn) => a + gn.subs.length, 0);
+      const done = c.generals.reduce((a, gn) => a + gn.subs.filter(s => s.done).length, 0);
+      d.innerHTML = '<b>' + esc(c.name) + '</b> - King: ' + esc(c.king) + (c.won ? ' (WON)' : '') + '<br><small>' + esc(c.home || '') + ' | soldiers ' + done + '/' + total + '</small>';
+      c.generals.forEach((gn, gi) => {
+        const gd = document.createElement('div'); gd.className = 'gen';
+        gd.innerHTML = '<b>General: ' + esc(gn.name) + '</b>' + (gn.done ? ' (defeated)' : '');
+        gn.subs.forEach((sb, si) => {
+          const r = document.createElement('div'); r.className = 'sol';
+          r.innerHTML = '<span class="' + (sb.done ? 'done' : '') + '">' + esc(sb.name) + '</span>';
+          const b = document.createElement('button'); b.textContent = sb.done ? 'Done' : 'I studied this';
+          b.disabled = !!sb.done;
+          b.onclick = () => { const e = { ci, gi, si, kind: 'soldier' }; defeat(e, true); };
+          r.appendChild(b); gd.appendChild(r);
+        });
+        const row = document.createElement('div'); row.className = 'sol';
+        const inp = document.createElement('input'); inp.placeholder = 'add sub topic (soldier)';
+        const ab = document.createElement('button'); ab.textContent = '+';
+        ab.onclick = () => { if (inp.value.trim()) { gn.subs.push({ name: inp.value.trim(), done: false }); gn.done = false; save(); build(); renderPanel(); } };
+        row.appendChild(inp); row.appendChild(ab); gd.appendChild(row);
+        d.appendChild(gd);
+      });
+      const gr = document.createElement('div'); gr.className = 'gen';
+      const gi2 = document.createElement('input'); gi2.placeholder = 'add main topic (general)';
+      const gb = document.createElement('button'); gb.textContent = 'Add main topic';
+      gb.onclick = () => { if (gi2.value.trim()) { c.generals.push({ name: gi2.value.trim(), subs: [], done: false }); c.won = false; save(); build(); renderPanel(); } };
+      gr.appendChild(gi2); gr.appendChild(gb); d.appendChild(gr);
+      // king button when everything else is done
+      const allGen = c.generals.length && c.generals.every(gn => gn.done);
+      if (allGen && !c.won) {
+        const kb = document.createElement('button'); kb.textContent = 'Final exam done - defeat the king';
+        kb.onclick = () => defeat({ ci, kind: 'king' }, true); d.appendChild(kb);
+      }
+      // general buttons
+      c.generals.forEach((gn, gi) => {
+        if (!gn.done && gn.subs.length && gn.subs.every(s => s.done)) {
+          const gb2 = document.createElement('button'); gb2.textContent = 'Main topic revised - defeat ' + gn.name;
+          gb2.onclick = () => defeat({ ci, gi, kind: 'general', label: gn.name }, true); d.appendChild(gb2);
+        }
+      });
+      const del = document.createElement('button'); del.textContent = 'Delete castle';
+      del.onclick = () => { if (confirm('Delete this castle?')) { S.castles.splice(ci, 1); save(); build(); renderPanel(); } };
+      d.appendChild(del);
+      box.appendChild(d);
+    });
+  }
+  $('addCastle').onclick = () => {
+    const n = $('nName').value.trim(), k = $('nKing').value.trim() || 'The King';
+    if (!n) { toast('Type a castle name'); return; }
+    S.castles.push({ name: n, king: k, home: $('nHome').value.trim(), generals: [], won: false });
+    $('nName').value = ''; $('nKing').value = ''; $('nHome').value = '';
+    save(); build(); renderPanel();
+  };
+  $('openPanel').onclick = () => { panelOpen = true; $('panel').style.display = 'block'; renderPanel(); };
+  $('closePanel').onclick = () => { panelOpen = false; $('panel').style.display = 'none'; };
+
+  function hud() {
+    $('lvl').textContent = S.level; $('hp').textContent = Math.max(0, Math.round(S.hp));
+    $('coins').textContent = S.coins; $('won').textContent = S.won; $('unl').textContent = unlockText();
+  }
+
+  // ---------- input ----------
+  addEventListener('keydown', e => {
+    if (panelOpen && document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    keys[e.code] = true;
+    if (e.code === 'Space') { e.preventDefault(); if (feat().jump && P.z === 0) P.vz = 260; attack(); }
+  });
+  addEventListener('keyup', e => { keys[e.code] = false; });
+
+  function attack() {
+    if (P.hit > 0) return; P.hit = 0.25; beep(200, 0.05);
+    for (const e of enemies.slice()) {
+      if (Math.hypot(e.x - P.x, e.y - P.y) < 46) {
+        e.hp--; e.x += P.dir * 14;
+        if (e.hp <= 0) { defeat(e, false); }
+      }
+    }
+  }
+
+  // ---------- loop ----------
+  const cam = { x: 0, y: 0 };
+  let tod = 0.0, last = performance.now();
+  function col(c, gray) { return feat().color ? c : gray; }
+
+  function update(dt) {
+    if (panelOpen) return;
+    const f = feat();
+    const sp = f.run && (keys['ShiftLeft'] || keys['ShiftRight']) ? 230 : 130;
+    let dx = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+    let dy = (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0) - (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0);
+    // before animation unlock the hero can only move left and right
+    if (!f.anim) dy = 0;
+    if (dx || dy) { const l = Math.hypot(dx, dy); dx /= l; dy /= l; P.x += dx * sp * dt; P.y += dy * sp * dt; P.step += dt * sp * 0.08; if (dx) P.dir = dx > 0 ? 1 : -1; }
+    P.x = Math.max(20, Math.min(WORLD.w - 20, P.x)); P.y = Math.max(20, Math.min(WORLD.h - 20, P.y));
+    if (P.z > 0 || P.vz > 0) { P.vz -= 700 * dt; P.z += P.vz * dt; if (P.z <= 0) { P.z = 0; P.vz = 0; } }
+    if (P.hit > 0) P.hit -= dt;
+    for (const e of enemies) {
+      const d = Math.hypot(P.x - e.x, P.y - e.y);
+      if (d < 220 && d > 24) { const s = (e.kind === 'soldier' ? 40 : 28) * dt; e.x += (P.x - e.x) / d * s; e.y += (P.y - e.y) / d * s; }
+      e.cd -= dt;
+      if (d < 26 && e.cd <= 0 && P.z < 10) { e.cd = 1.2; S.hp -= e.kind === 'king' ? 12 : e.kind === 'general' ? 8 : 4; hud(); beep(120, 0.1, 'sawtooth'); if (S.hp <= 0) { S.hp = 100; P.x = 200; P.y = 200; S.coins = Math.max(0, S.coins - 10); toast('You fainted and woke up at the start'); save(); hud(); } }
+    }
+    tod = (tod + dt / 90) % 1;
+    cam.x = P.x - cv.width / 2; cam.y = P.y - cv.height / 2;
+  }
+
+  function drawChar(x, y, z, colr, skin, step, dir, hit, moving) {
+    // simple pixel person: head, body, arms, legs
+    const sw = moving && feat().anim ? Math.sin(step) * 4 : 0;
+    g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(x - 8, y + 12, 16, 4);
+    y -= z;
+    g.fillStyle = colr; g.fillRect(x - 6, y - 8, 12, 14);
+    g.fillStyle = skin; g.fillRect(x - 5, y - 18, 10, 10);
+    g.fillStyle = '#222'; g.fillRect(x - 5 + (dir > 0 ? 5 : 1), y - 14, 3, 2);
+    g.fillStyle = skin; g.fillRect(x - 10, y - 6 + sw, 4, 10); g.fillRect(x + 6 + (hit > 0 ? 8 * dir : 0), y - 6 - sw, 4, 10);
+    g.fillStyle = '#334'; g.fillRect(x - 5, y + 6, 4, 8 + sw); g.fillRect(x + 1, y + 6, 4, 8 - sw);
+  }
+
+  function draw() {
+    const f = feat();
+    const night = Math.max(0, Math.min(1, 0.5 + Math.sin(tod * Math.PI * 2) * 0.7 - 0.2));
+    g.fillStyle = col('#4c8c3c', '#777'); g.fillRect(0, 0, cv.width, cv.height);
+    g.save(); g.translate(-Math.round(cam.x), -Math.round(cam.y));
+    // grass pattern
+    g.fillStyle = col('#448437', '#6c6c6c');
+    for (let x = Math.floor(cam.x / 40) * 40; x < cam.x + cv.width + 40; x += 40)
+      for (let y = Math.floor(cam.y / 40) * 40; y < cam.y + cv.height + 40; y += 40)
+        if (((x / 40 + y / 40) & 1) === 0) g.fillRect(x, y, 20, 20);
+    // castles
+    S.castles.forEach((c, i) => {
+      const sp = castleSpot(i);
+      g.fillStyle = col(c.won ? '#d4af37' : '#8a8a95', '#aaa'); g.fillRect(sp.x - 70, sp.y - 60, 140, 100);
+      g.fillStyle = col('#6a6a75', '#888');
+      for (let k = 0; k < 5; k++) g.fillRect(sp.x - 70 + k * 30, sp.y - 74, 20, 16);
+      g.fillRect(sp.x - 90, sp.y - 80, 28, 120); g.fillRect(sp.x + 62, sp.y - 80, 28, 120);
+      g.fillStyle = '#222'; g.fillRect(sp.x - 14, sp.y + 4, 28, 36);
+      g.fillStyle = col(c.won ? '#2ecc71' : '#c0392b', '#eee'); g.fillRect(sp.x - 2, sp.y - 110, 4, 40); g.fillRect(sp.x + 2, sp.y - 110, 24, 14);
+      g.fillStyle = '#fff'; g.font = '14px monospace'; g.textAlign = 'center';
+      g.fillText(c.name + (c.won ? ' (WON)' : ''), sp.x, sp.y + 62);
+    });
+    // enemies
+    for (const e of enemies) {
+      const sk = e.kind === 'king' ? '#e8b' : '#d9a066';
+      const cl = e.kind === 'king' ? col('#f1c40f', '#ccc') : e.kind === 'general' ? col('#8e44ad', '#999') : col('#c0392b', '#888');
+      drawChar(e.x, e.y, 0, cl, col(sk, '#bbb'), performance.now() / 120, 1, 0, true);
+      if (e.kind === 'king') { g.fillStyle = col('#f1c40f', '#ddd'); g.fillRect(e.x - 6, e.y - 26, 12, 6); }
+      g.fillStyle = '#fff'; g.font = '11px monospace'; g.textAlign = 'center'; g.fillText(e.label, e.x, e.y - 30);
+      g.fillStyle = '#400'; g.fillRect(e.x - 12, e.y - 24, 24, 3); g.fillStyle = '#e33'; g.fillRect(e.x - 12, e.y - 24, 24 * e.hp / (e.kind === 'king' ? 12 : e.kind === 'general' ? 5 : 2), 3);
+    }
+    // player
+    const mv = keys['KeyA'] || keys['KeyD'] || keys['KeyW'] || keys['KeyS'] || keys['ArrowLeft'] || keys['ArrowRight'] || keys['ArrowUp'] || keys['ArrowDown'];
+    drawChar(P.x, P.y, P.z, col('#3498db', '#eee'), col('#f5cba7', '#ccc'), P.step, P.dir, P.hit, mv);
+    // torch in hand
+    if (f.torch) { g.fillStyle = '#8b5a2b'; g.fillRect(P.x + (P.dir > 0 ? 12 : -16), P.y - 14 - P.z, 4, 12); g.fillStyle = '#ff9d2e'; g.fillRect(P.x + (P.dir > 0 ? 11 : -17), P.y - 20 - P.z, 6, 7); }
+    g.restore();
+    // night darkness with torch light circle
+    if (night > 0.05) {
+      const px = P.x - cam.x, py = P.y - cam.y - 10;
+      const r = f.torch ? 190 : 40;
+      const grad = g.createRadialGradient(px, py, 10, px, py, r);
+      grad.addColorStop(0, 'rgba(0,0,0,0)'); grad.addColorStop(1, 'rgba(5,5,20,' + (0.88 * night) + ')');
+      g.fillStyle = grad; g.fillRect(0, 0, cv.width, cv.height);
+      g.fillStyle = 'rgba(5,5,20,' + (0.88 * night) + ')';
+      // outside circle fully dark
+      g.save(); g.beginPath(); g.rect(0, 0, cv.width, cv.height); g.arc(px, py, r, 0, Math.PI * 2, true); g.clip(); g.fill(); g.restore();
+    }
+    // legend
+    g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(6, cv.height - 52, 420, 44);
+    g.fillStyle = '#fff'; g.font = '12px monospace'; g.textAlign = 'left';
+    g.fillText('Move: W A S D / arrows  |  Attack: Space  |  Chapters button = add castles', 12, cv.height - 34);
+    g.fillText(f.anim ? 'Win castles to unlock more things' : 'Win a castle to unlock more (you can only move left and right now)', 12, cv.height - 16);
+  }
+
+  function loop(t) {
+    const dt = Math.min(0.05, (t - last) / 1000); last = t;
+    update(dt); draw(); requestAnimationFrame(loop);
+  }
+  build(); hud();
+  if (!S.castles.length) toast('Press Chapters and add your first castle', 5000);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
